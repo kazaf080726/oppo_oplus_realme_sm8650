@@ -37,6 +37,16 @@ import re
 import sys
 
 root = pathlib.Path(sys.argv[1])
+
+bakasu = root / "kernel/feature/selinux_hide/selinux_hide_auto.c"
+official = False
+if bakasu.is_file():
+    try:
+        bt = bakasu.read_text(encoding="utf-8", errors="ignore")
+        official = ("security_compute_av_user_with_policy" in bt or
+                    "ksu_security_compute_av_user" in bt)
+    except Exception:
+        official = False
 changed = []
 
 # ---------------------------------------------------------------- 1. fixmap
@@ -202,7 +212,10 @@ if sh.is_file():
 
 # --------------------------------------------- 4. backup-policy answering
 ans = root / "kernel/feature/sepol_answer.c"
-if not ans.is_file():
+unity = root / "kernel/core/unity.h"
+if official and not unity.is_file():
+    print("[+] fix-selinux-hide: BakaSU official write_op answering detected, no selinux patch needed")
+if not official and unity.is_file() and not ans.is_file():
     ans.write_text('''// SPDX-License-Identifier: GPL-2.0-only
 /* Answer selinuxfs /context and /access from the pre-KSU policy copy.
  * Ported from upstream KernelSU kernel/feature/selinux_hide.c. */
@@ -324,7 +337,6 @@ void ksu_sepol_answer_init(void)
 ''', encoding="utf-8")
     changed.append("sepol_answer.c")
 
-unity = root / "kernel/core/unity.h"
 if unity.is_file():
     s = unity.read_text(encoding="utf-8", errors="ignore")
     if "feature/sepol_answer.c" not in s and 'feature/selinux_hide.c' in s:
@@ -334,7 +346,7 @@ if unity.is_file():
         changed.append("unity.h include")
 
 rules = root / "kernel/selinux/rules.c"
-if rules.is_file():
+if rules.is_file() and not official:
     s = rules.read_text(encoding="utf-8", errors="ignore")
     orig = s
     if "struct selinux_policy *backup_sepolicy;" not in s:
