@@ -96,6 +96,13 @@ jobs:
           echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
           #export KSUVER=$KSU_VERSION
           
+      - name: 修复 SELinux 隐藏兼容性（fix-selinux-hide）
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          cd kernel_workspace/..
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-selinux-hide.sh" -o /tmp/fix-selinux-hide.sh
+          bash /tmp/fix-selinux-hide.sh kernel_workspace || true
+
       - name: 克隆 AnyKernel3 并打包
         id: create_zip
         run: |
