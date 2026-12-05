@@ -145,6 +145,19 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
             vmp.write_text(s, encoding="utf-8")
             changed.append("fixmap patch_ro_slot")
 
+# --------------------------------- 6. util.h avc_has_perm guard for 6.12+
+uh = root / "kernel/include/util.h"
+if uh.is_file():
+    s = uh.read_text(encoding="utf-8", errors="ignore")
+    guard = ("#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0) && "
+             "defined(KSU_COMPAT_HAS_SELINUX_STATE)\n"
+             "#undef KSU_COMPAT_HAS_SELINUX_STATE\n"
+             "#endif\n")
+    if "avc_has_perm() carried a struct selinux_state" in s and "KERNEL_VERSION(6, 12, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)" not in s:
+        marker = "#if defined(KSU_COMPAT_HAS_SELINUX_STATE)\n#define ksu_avc_has_perm_compat"
+        s = s.replace(marker, guard + marker, 1)
+        uh.write_text(s, encoding="utf-8")
+        changed.append("util.h 6.12 avc guard")
 # --------------------------------------- 5. avc_has_perm compat probe (6.12+)
 cm = root / "kernel/kbuild-config/compat.mk"
 if cm.is_file():
