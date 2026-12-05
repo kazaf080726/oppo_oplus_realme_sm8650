@@ -145,6 +145,14 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
             vmp.write_text(s, encoding="utf-8")
             changed.append("fixmap patch_ro_slot")
 
+# ------------------------------- 7. keep DWARF for gendwarfksyms (6.12+)
+cf = root / "kernel/kbuild-config/cflags.mk"
+if cf.is_file():
+    s = cf.read_text(encoding="utf-8", errors="ignore")
+    if "-g0 -fno-unwind-tables" in s:
+        s = s.replace("-g0 -fno-unwind-tables", "-g -fno-unwind-tables", 1)
+        cf.write_text(s, encoding="utf-8")
+        changed.append("cflags.mk keep DWARF")
 # --------------------------------- 6. util.h avc_has_perm guard for 6.12+
 uh = root / "kernel/include/util.h"
 if uh.is_file():
