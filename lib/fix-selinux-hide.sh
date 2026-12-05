@@ -145,6 +145,18 @@ nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)
             vmp.write_text(s, encoding="utf-8")
             changed.append("fixmap patch_ro_slot")
 
+# --------------------------------------- 5. avc_has_perm compat probe (6.12+)
+cm = root / "kernel/kbuild-config/compat.mk"
+if cm.is_file():
+    s = cm.read_text(encoding="utf-8", errors="ignore")
+    orig = s
+    s = s.replace(
+        'ifeq ($(shell grep -q "struct selinux_state \\*state, u32 ssid" $(srctree)/security/selinux/include/avc.h; echo $$?),0)',
+        'ifeq ($(shell grep -q "avc_has_perm(struct selinux_state" $(srctree)/security/selinux/include/avc.h; echo $$?),0)',
+    )
+    if s != orig:
+        cm.write_text(s, encoding="utf-8")
+        changed.append("compat.mk avc probe")
 # ------------------------------------------------- 2. module_param hiding
 param_files = {
     "kernel/policy/feature.c",
