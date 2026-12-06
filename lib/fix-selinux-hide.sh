@@ -166,18 +166,6 @@ if uh.is_file():
         s = s.replace(marker, guard + marker, 1)
         uh.write_text(s, encoding="utf-8")
         changed.append("util.h 6.12 avc guard")
-# --------------------------------------- 5. avc_has_perm compat probe (6.12+)
-cm = root / "kernel/kbuild-config/compat.mk"
-if cm.is_file():
-    s = cm.read_text(encoding="utf-8", errors="ignore")
-    orig = s
-    s = s.replace(
-        'ifeq ($(shell grep -q "struct selinux_state \\*state, u32 ssid" $(srctree)/security/selinux/include/avc.h; echo $$?),0)',
-        'ifeq ($(shell grep -q "avc_has_perm(struct selinux_state" $(srctree)/security/selinux/include/avc.h; echo $$?),0)',
-    )
-    if s != orig:
-        cm.write_text(s, encoding="utf-8")
-        changed.append("compat.mk avc probe")
 # ------------------------------------------------- 2. module_param hiding
 param_files = {
     "kernel/policy/feature.c",
@@ -427,5 +415,52 @@ if rules.is_file() and not official:
 
 print("[+] fix-selinux-hide applied:", ", ".join(changed) if changed else "nothing to do")
 PY
+
+
+# --------------------------- 8. SUSFS task_mmu warning cleanup
+TM="$KSU/../common/fs/proc/task_mmu.c"
+[ -f "$TM" ] || TM="$KSU/../../fs/proc/task_mmu.c"
+if [ -f "$TM" ]; then
+python3 - "$TM" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(errors="ignore").split("\n")
+
+def block_end(start_idx):
+    i = start_idx
+    while i < len(lines) and "{" not in lines[i]:
+        i += 1
+    depth = 0
+    j = i
+    while j < len(lines):
+        depth += lines[j].count("{") - lines[j].count("}")
+        if depth == 0 and j > i:
+            return j
+        j += 1
+    return None
+
+out, i, removed = [], 0, 0
+while i < len(lines):
+    ln = lines[i]
+    if ln.startswith("static void show_vma_header_prefix_fake("):
+        e = block_end(i)
+        if e is not None:
+            removed += 1; i = e + 1; continue
+    if ln.strip() == "else" and i + 1 < len(lines) and "dentry = file->f_path.dentry;" in lines[i + 1]:
+        k = i + 1
+        while k < len(lines) and not lines[k].strip().startswith("if (dentry)"):
+            k += 1
+        if k < len(lines):
+            e = block_end(k)
+            if e is not None:
+                removed += 1; i = e + 1; continue
+    if ln.strip() == "struct dentry *dentry;" or ln.strip() == "bypass:":
+        removed += 1; i += 1; continue
+    out.append(ln); i += 1
+if removed:
+    p.write_text("\n".join(out))
+    print("[+] fix-selinux-hide: task_mmu warnings cleaned (%d blocks)" % removed)
+PYEOF
+fi
 
 echo "[+] fix-selinux-hide: done"
