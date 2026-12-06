@@ -666,6 +666,16 @@ jobs:
           rm -f Image
           mv oImage Image
           
+      - name: 注入 KPM 宿主（KernelPatch 0.14.0）
+        if: inputs.ksu_type == 'sukisu'
+        run: |
+          wget -q --no-check-certificate "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kpimg" -O kpimg || exit 0
+          wget -q --no-check-certificate "https://git.zako.shirkneko.top:20004/shirkneko/SukiSU_KernelPatch_patch/releases/download/kpm-ci/kptools-linux" -O kptools-linux || exit 0
+          chmod +x kptools-linux
+          IMG=kernel_workspace/common/out/arch/arm64/boot/Image
+          ./kptools-linux -p -i "$IMG" -k ./kpimg -o "$IMG.kpm" && mv "$IMG.kpm" "$IMG"
+          echo "KPM host injected"
+
       - name: 克隆 AnyKernel3 并打包
         id: create_zip
         run: |
