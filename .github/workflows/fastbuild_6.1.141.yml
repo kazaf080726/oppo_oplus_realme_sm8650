@@ -530,6 +530,8 @@ jobs:
             echo "CONFIG_SYSVIPC=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_DEVTMPFS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NAMESPACES=y" >> ./arch/arm64/configs/gki_defconfig
+            # Macvlan（有线局域网网络模式；官方 GKI ABI-safe 可选清单包含 CONFIG_MACVLAN）
+            echo "CONFIG_MACVLAN=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_POSIX_MQUEUE=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> ./arch/arm64/configs/gki_defconfig
@@ -611,6 +613,16 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
           bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
           cat /tmp/resolved-rejects.txt 2>/dev/null || true
+      - name: 启用 CPU/进程数限制（CFS_BANDWIDTH/CGROUP_PIDS，KABI 安全）
+        run: |
+          cd kernel_workspace/common
+          echo "正在启用 Droidspaces CPU/进程数限制（KABI 安全补丁：保持结构体布局与导出符号 CRC 不变）..."
+          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_cgroup_limits_kabi_6.1.141.patch
+          patch -p1 -F 3 --no-backup-if-mismatch < fix_cgroup_limits_kabi_6.1.141.patch
+          f=./arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_CFS_BANDWIDTH=/d; /^# CONFIG_CFS_BANDWIDTH is not set/d; /^CONFIG_CGROUP_PIDS=/d; /^# CONFIG_CGROUP_PIDS is not set/d' "$f"
+          printf 'CONFIG_CFS_BANDWIDTH=y\nCONFIG_CGROUP_PIDS=y\n' >> "$f"
+          grep -nE "^CONFIG_(CFS_BANDWIDTH|CGROUP_PIDS)=" "$f"
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -695,6 +707,15 @@ jobs:
           echo "编译后空间:"
           df -h
 
+      - name: 校验 CPU/进程数限制（CFS_BANDWIDTH/CGROUP_PIDS）
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/common
+          grep -qx 'CONFIG_CFS_BANDWIDTH=y' out/.config || { echo "::error::缺少 CONFIG_CFS_BANDWIDTH=y"; exit 1; }
+          grep -qx 'CONFIG_CGROUP_PIDS=y' out/.config || { echo "::error::缺少 CONFIG_CGROUP_PIDS=y"; exit 1; }
+          grep -qE 'tg_set_cfs_bandwidth|cpu_cfs_quota_write' out/System.map || { echo "::error::System.map 缺少 CFS bandwidth 符号"; exit 1; }
+          grep -q 'pids_cgrp_subsys' out/System.map || { echo "::error::System.map 缺少 pids_cgrp_subsys"; exit 1; }
+          echo "  OK CPU/进程数限制配置与符号已落地"
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
