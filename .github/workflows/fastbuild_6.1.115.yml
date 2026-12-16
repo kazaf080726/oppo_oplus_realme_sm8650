@@ -297,6 +297,38 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-selinux-hide.sh" -o /tmp/fix-selinux-hide.sh
           bash /tmp/fix-selinux-hide.sh kernel_workspace || true
 
+      - name: 修正 AVC 兼容探测（对齐内核真实签名）
+        run: |
+          cd kernel_workspace
+          f=common/drivers/kernelsu/kbuild-config/compat.mk
+          if [ ! -f "$f" ]; then echo "compat.mk not found, skip"; exit 0; fi
+          python3 - <<'PY'
+          p = 'common/drivers/kernelsu/kbuild-config/compat.mk'
+          s = open(p).read()
+          # 去掉早期错误兜底（给 make 变量赋值对 C 编译无效）
+          s = s.replace('KSU_COMPAT_HAS_SELINUX_STATE := y\n', '')
+          block = '''
+          # fallback: avc_has_perm 声明可能折行，squash 后再判断是否带 selinux_state
+          KSU_AVC_STATE := $(shell sed -n '/^int avc_has_perm/,/;/p' $(srctree)/security/selinux/include/avc.h 2>/dev/null | tr -d '\\n' | grep -c "struct selinux_state")
+          ifeq ($(KSU_AVC_STATE),1)
+          CFLAGS_core/init.o += -DKSU_COMPAT_HAS_SELINUX_STATE
+          endif
+          '''
+          if 'KSU_AVC_STATE' not in s:
+              s += block
+          open(p, 'w').write(s)
+          print('compat fallback written')
+          PY
+
+      - name: 启用 Seccomp 过滤模式
+        run: |
+          cd kernel_workspace
+          f=./common/arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_SECCOMP=/d; /^# CONFIG_SECCOMP is not set/d' "$f"
+          sed -i '/^CONFIG_SECCOMP_FILTER=/d; /^# CONFIG_SECCOMP_FILTER is not set/d' "$f"
+          echo "CONFIG_SECCOMP=y" >> "$f"
+          echo "CONFIG_SECCOMP_FILTER=y" >> "$f"
+          grep -nE '^CONFIG_SECCOMP(_FILTER)?=' "$f"
       - name: 应用 KernelSU & SUSFS 补丁
         if: inputs.susfs_enable
         run: |
@@ -466,9 +498,10 @@ jobs:
             echo "CONFIG_TCP_CONG_BRUTAL=y" >> ./common/arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
               echo "正在将BBR设为默认拥塞控制算法..."
-              echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> ./common/arch/arm64/configs/gki_defconfig
+              # DEFAULT_TCP_CONG 是无 prompt 的 string，defconfig 赋值会被 Kconfig 忽略，只能改 Kconfig 默认值
+              sed -i '/^config DEFAULT_TCP_CONG$/{s/^config DEFAULT_TCP_CONG$/config DEFAULT_TCP_CONG\n\tdefault "bbr"/}' ./common/net/ipv4/Kconfig
             else
-              echo "CONFIG_DEFAULT_TCP_CONG=cubic" >> ./common/arch/arm64/configs/gki_defconfig
+              :  # 默认值本来就是 cubic，无需写 defconfig
             fi
           fi
 
@@ -561,6 +594,21 @@ jobs:
             done
           fi
            
+      - name: 集成 NoMount（VFS 重定向，内建随源码编译）
+        run: |
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/maxsteeel/nomount/dev/kernel/setup.sh" -o /tmp/nomount_setup.sh
+          bash /tmp/nomount_setup.sh
+          f=./common/arch/arm64/configs/gki_defconfig
+          sed -i '/^CONFIG_NOMOUNT=/d; /^# CONFIG_NOMOUNT is not set/d' "$f"
+          echo "CONFIG_NOMOUNT=y" >> "$f"
+          grep -n '^CONFIG_NOMOUNT=' "$f"
+      - name: 清理补丁 rejects（本地验证过的等价修复）
+        run: |
+          cd kernel_workspace
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/lib/fix-rejects.sh" -o /tmp/fix-rejects.sh
+          bash /tmp/fix-rejects.sh "$PWD" /tmp/resolved-rejects.txt || true
+          cat /tmp/resolved-rejects.txt 2>/dev/null || true
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -633,7 +681,7 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error KCFLAGS+=-Wno-unused-command-line-argument Image
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
@@ -703,6 +751,21 @@ jobs:
           if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
             wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
           fi
+          # NoMount 用户态 metamodule（内建内核 + 随包自动安装）
+          echo "正在获取 NoMount metamodule..."
+          gh release download -R maxsteeel/nomount -p 'NoMount-*.zip' -D . --clobber
+          mv NoMount-*.zip nomount.zip
+          unzip -l nomount.zip | grep -q 'module.prop'
+          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:1"' anykernel.sh
+          cat >> anykernel.sh <<'AK3NOMOUND'
+          if [ -f "$AKHOME/nomount.zip" ]; then
+              MODULE_PATH="$AKHOME/nomount.zip"
+              if [ -f "/data/adb/ksud" ]; then
+                  ui_print "Installing NoMount Metamodule..."
+                  /data/adb/ksud module install "$MODULE_PATH"
+              fi
+          fi
+          AK3NOMOUND
           if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
             AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip
           else
