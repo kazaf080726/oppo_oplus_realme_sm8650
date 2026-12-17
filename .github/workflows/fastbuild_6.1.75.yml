@@ -781,7 +781,7 @@ jobs:
           gh release download -R maxsteeel/nomount -p 'NoMount-*.zip' -D . --clobber
           mv NoMount-*.zip nomount.zip
           unzip -l nomount.zip | grep -q 'module.prop'
-          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:1"' anykernel.sh
+          sed -i '/^split_boot$/a patch_cmdline "force_feature" "force_feature=selinux_hide:1,avc_spoof:0"' anykernel.sh
           cat >> anykernel.sh <<'AK3NOMOUND'
           if [ -f "$AKHOME/nomount.zip" ]; then
               MODULE_PATH="$AKHOME/nomount.zip"
